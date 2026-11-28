@@ -74,11 +74,22 @@ internal fun gerarPdf(texto: String, destino: File) {
         val largura = 80f * 72 / 25.4f
         val margem = 10f
         var y = 14f
-        data class Linha(val texto: String, val y: Float, val fonte: PDType1Font, val tamanho: Float, val centro: Boolean)
+        data class Linha(val texto: String, val y: Float, val fonte: PDType1Font, val tamanho: Float, val centro: Boolean, val direita: Boolean = false)
         val linhas = mutableListOf<Linha>()
         fun adicionar(s: String, centro: Boolean = false, destaque: Boolean = false, tamanho: Float = 9.5f) {
             if (s.isBlank()) { y += 6; return }
             val fonte = if (destaque) PDType1Font.HELVETICA_BOLD else PDType1Font.HELVETICA
+            val colunas = s.split(Regex("""\s{3,}"""), limit=2)
+            if (colunas.size == 2 && colunas.last().contains("R$")) {
+                val (nome, preco) = colunas
+                val usados = fonte.getStringWidth(nome + "  " + preco) * tamanho / 1000
+                if (usados <= largura - 2*margem) {
+                    linhas.add(Linha(nome,y,fonte,tamanho,false))
+                    linhas.add(Linha(preco,y,fonte,tamanho,false,true))
+                    y += tamanho + 3
+                    return
+                }
+            }
             fun cabe(t: String) = fonte.getStringWidth(t) * tamanho / 1000 <= largura - 2*margem
             fun gravar(t: String) { linhas.add(Linha(t,y,fonte,tamanho,centro)); y += tamanho + 3 }
             var linha = ""
@@ -110,7 +121,12 @@ internal fun gerarPdf(texto: String, destino: File) {
         doc.addPage(page)
         PDPageContentStream(doc,page).use { out ->
             for (l in linhas) {
-                val x = if (l.centro) (largura - l.fonte.getStringWidth(l.texto)*l.tamanho/1000)/2 else margem
+                val medida = l.fonte.getStringWidth(l.texto)*l.tamanho/1000
+                val x = when {
+                    l.direita -> largura - margem - medida
+                    l.centro -> (largura - medida)/2
+                    else -> margem
+                }
                 out.beginText(); out.setFont(l.fonte,l.tamanho)
                 out.newLineAtOffset(x, altura-l.y); out.showText(l.texto); out.endText()
             }
