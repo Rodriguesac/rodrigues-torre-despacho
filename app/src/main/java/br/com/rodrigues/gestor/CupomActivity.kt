@@ -18,6 +18,9 @@ class CupomActivity : Activity() {
     private lateinit var editor: EditText
     private var numero = ""
     private var arquivo: File? = null
+    private var saldo = 0L
+    private var incluir: CheckBox? = null
+    private val config by lazy { getSharedPreferences("pix", MODE_PRIVATE) }
     private val pasta get() = File(filesDir,"cupons").apply { mkdirs() }
 
     override fun onCreate(state: Bundle?) {
@@ -33,7 +36,9 @@ class CupomActivity : Activity() {
         if (antigo?.isFile == true) pronto(antigo)
         else if (state?.containsKey("texto") == true) {
             numero = state.getString("numero").orEmpty()
+            saldo = state.getLong("saldo")
             revisar(state.getString("texto").orEmpty())
+            incluir?.isChecked = state.getBoolean("incluir")
         } else {
             inicio()
             if (intent.action == Intent.ACTION_SEND)
@@ -44,6 +49,7 @@ class CupomActivity : Activity() {
         super.onSaveInstanceState(out)
         arquivo?.let { out.putString("arquivo",it.name) }
         if (::editor.isInitialized && editor.parent != null) {
+            out.putLong("saldo", saldo); out.putBoolean("incluir", incluir?.isChecked == true)
             out.putString("texto",editor.text.toString()); out.putString("numero",numero)
         }
     }
@@ -52,12 +58,30 @@ class CupomActivity : Activity() {
         tela.addView(Button(this).apply { text=t; isAllCaps=false; setOnClickListener { acao() } })
     }
     private fun inicio() {
-        arquivo=null; tela.removeAllViews(); titulo("Cupons do iFood")
+        arquivo=null; tela.removeAllViews()
+        tela.addView(ImageView(this).apply { setImageResource(R.drawable.rodrigues); contentDescription="Rodrigues Açaí e Cia" }, -1, (82*resources.displayMetrics.density).toInt())
+        titulo("Cupons do iFood")
+        botao("Configurar Pix da loja") { configurarPix() }
         botao("Importar PDF do iFood") {
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("application/pdf").addCategory(Intent.CATEGORY_OPENABLE),1)
         }
         pasta.listFiles()?.filter { it.extension=="pdf" }?.sortedByDescending { it.lastModified() }?.forEach {
             botao(it.nameWithoutExtension.replace('-',' ')) { pronto(it) }
+        }
+    }
+    private fun configurarPix() {
+        val form = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32,16,32,0) }
+        val chave = EditText(this).apply { hint = "Chave Pix"; setSingleLine(); setText(config.getString("chave","")) }
+        val titular = EditText(this).apply { hint = "Nome do recebedor"; setSingleLine(); setText(config.getString("titular","")) }
+        form.addView(chave); form.addView(titular)
+        val janela = AlertDialog.Builder(this).setTitle("Pix da loja").setView(form)
+            .setNegativeButton("Cancelar", null).setPositiveButton("Salvar",null).create()
+        janela.show()
+        janela.getButton(-1).setOnClickListener {
+            val k = chave.text.toString().trim()
+            if (!Pix.chaveValida(k)) chave.error="Confira a chave. Telefone com +55 e DDD."
+            else if (Pix.nome(titular.text.toString()).isBlank()) titular.error="Informe o nome do recebedor"
+            else { config.edit().putString("chave",k).putString("titular",titular.text.toString()).apply(); janela.dismiss() }
         }
     }
     override fun onActivityResult(request: Int, result: Int, data: Intent?) {
@@ -84,11 +108,17 @@ class CupomActivity : Activity() {
                 val r = IfoodReceiptParser.parse(texto)
                 require(r.number != null && r.items.isNotEmpty()) { "Formato de pedido não reconhecido. Confira o PDF de origem." }
                 val notas = Regex("""(?ims)^\s*Observação\s*$\s*(.*)""").find(texto)?.groupValues?.get(1)?.trim().orEmpty()
-                Triple(r.number,modelo(r,notas),r.warnings)
+                val metodo = r.paymentMethod.orEmpty()
+                val permitido = Regex("""(?i)\b(pix|dinheiro|d[ée]bito|cr[ée]dito|visa|mastercard|elo)\b""").containsMatchIn(metodo.replace('_',' '))
+                val total = r.reportedSubtotal ?: 0L
+                val pendente = permitido && !r.paidOnline && r.warnings.isEmpty() && r.paidAmount == total
+                Pair(Triple(r.number,modelo(r,notas),r.warnings), if (pendente) total else 0L)
             }
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
-                resultado.onSuccess { (id,texto,avisos) ->
+                resultado.onSuccess { (dados, valor) ->
+                    val (id,texto,avisos) = dados
+                    saldo = valor
                     numero=requireNotNull(id); revisar(texto)
                     if (avisos.isNotEmpty()) erro(IllegalArgumentException(avisos.joinToString("\n")))
                 }.onFailure { inicio(); erro(it) }
@@ -99,6 +129,14 @@ class CupomActivity : Activity() {
         arquivo=null; tela.removeAllViews(); titulo("Conferir pedido $numero")
         editor=EditText(this).apply { setText(t); textSize=16f; gravity=android.view.Gravity.TOP }
         tela.addView(editor)
+        incluir = null
+        if (saldo > 0) {
+            val fmt = java.text.NumberFormat.getCurrencyInstance(java.util.Locale("pt","BR"))
+            val valor = fmt.format(java.math.BigDecimal.valueOf(saldo,2))
+            incluir = CheckBox(this).apply { text="Ainda falta receber $valor. Incluir QR Code Pix." }
+            tela.addView(incluir)
+            botao("Configurar Pix da loja") { configurarPix() }
+        }
         botao("Gerar PDF de 80 mm") {
             val destino=File(pasta,"Pedido-$numero.pdf")
             if (destino.exists()) AlertDialog.Builder(this).setMessage("Já existe um cupom para este pedido.")
@@ -111,8 +149,17 @@ class CupomActivity : Activity() {
         runCatching {
             val t=editor.text.toString().trim()
             require(t.isNotEmpty()) { "O comprovante está vazio." }
+            val pix = if (saldo > 0 && incluir?.isChecked == true) {
+                val chave = config.getString("chave","").orEmpty()
+                require(chave.isNotEmpty()) { "Configure a chave Pix da loja antes de gerar o QR Code." }
+                val total = Regex("""(?im)^TOTAL DO PEDIDO\s+R\$\s*([\d.]+,\d{2})\s*$""").findAll(t).toList().singleOrNull()
+                val editado = total?.groupValues?.get(1)?.filter { it.isDigit() }?.toLongOrNull()
+                require(editado == saldo && !Regex("""(?i)total pago|não cobrar|pago via""").containsMatchIn(t)) { "O total ou o pagamento foi alterado. Confira o valor e desmarque a cobrança Pix." }
+                Pix.codigo(chave,config.getString("titular","").orEmpty(),saldo,numero)
+            } else null
+            val logo = resources.openRawResource(R.drawable.cupom_logo).use { it.readBytes() }
             val tmp=File.createTempFile("cupom-", ".tmp",pasta)
-            try { gerarPdf(t,tmp); android.system.Os.rename(tmp.path,destino.path) } finally { tmp.delete() }
+            try { gerarPdf(t,tmp,logo,pix,saldo); android.system.Os.rename(tmp.path,destino.path) } finally { tmp.delete() }
             pronto(destino)
         }.onFailure { erro(it) }
     }

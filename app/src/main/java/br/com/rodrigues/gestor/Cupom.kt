@@ -69,11 +69,11 @@ internal fun modelo(r: Receipt, observacao: String): String = buildString {
     if (r.paidOnline) appendLine("NÃO COBRAR DO CLIENTE")
 }.trimEnd()
 
-internal fun gerarPdf(texto: String, destino: File) {
+internal fun gerarPdf(texto: String, destino: File, logo: ByteArray, pix: String? = null, centavos: Long = 0) {
     PDDocument().use { doc ->
         val largura = 80f * 72 / 25.4f
         val margem = 10f
-        var y = 14f
+        var y = 74f
         data class Linha(val texto: String, val y: Float, val fonte: PDType1Font, val tamanho: Float, val centro: Boolean, val direita: Boolean = false)
         val linhas = mutableListOf<Linha>()
         fun adicionar(s: String, centro: Boolean = false, destaque: Boolean = false, tamanho: Float = 9.5f) {
@@ -109,6 +109,13 @@ internal fun gerarPdf(texto: String, destino: File) {
             adicionar(s, i < 4, i < 2 || s == s.uppercase(br) || s.startsWith("TOTAL "), if (i == 0) 14f else 9.5f)
         }
         y += 8
+        val posPix = if (pix != null) {
+            adicionar("PAGAR COM PIX", true, true, 12f)
+            adicionar("Valor: " + valor(centavos), true)
+            val topo = y
+            y += 124f
+            topo
+        } else 0f
         adicionar("PEÇA NOVAMENTE PELO SITE", true, true)
         val inicioQr = y
         y += 60
@@ -120,6 +127,8 @@ internal fun gerarPdf(texto: String, destino: File) {
         val page = PDPage(PDRectangle(largura, altura))
         doc.addPage(page)
         PDPageContentStream(doc,page).use { out ->
+            val imagem = com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject.createFromByteArray(doc,logo,"Rodrigues")
+            out.drawImage(imagem,(largura-58)/2,altura-63,58f,58f)
             for (l in linhas) {
                 val medida = l.fonte.getStringWidth(l.texto)*l.tamanho/1000
                 val x = when {
@@ -130,11 +139,15 @@ internal fun gerarPdf(texto: String, destino: File) {
                 out.beginText(); out.setFont(l.fonte,l.tamanho)
                 out.newLineAtOffset(x, altura-l.y); out.showText(l.texto); out.endText()
             }
-            val qr = QRCodeWriter().encode("https://$site",BarcodeFormat.QR_CODE,1,1)
-            val passo = 56f/qr.width
+            fun desenharQr(conteudo: String, tamanho: Float, topo: Float) {
+            val qr = QRCodeWriter().encode(conteudo,BarcodeFormat.QR_CODE,1,1)
+            val passo = tamanho/qr.width
             for (a in 0 until qr.width) for (b in 0 until qr.height) if (qr[a,b])
-                out.addRect((largura-56)/2+a*passo,altura-inicioQr-(b+1)*passo,passo,passo)
+                out.addRect((largura-tamanho)/2+a*passo,altura-topo-(b+1)*passo,passo,passo)
             out.fill()
+            }
+            if (pix != null) desenharQr(pix,116f,posPix)
+            desenharQr("https://$site",56f,inicioQr)
         }
         doc.save(destino)
     }

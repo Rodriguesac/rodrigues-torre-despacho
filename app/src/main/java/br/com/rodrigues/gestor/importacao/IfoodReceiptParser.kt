@@ -99,7 +99,7 @@ object IfoodReceiptParser {
         val payment = if (payIndex >= 0) totals.drop(payIndex + 1)
             .takeWhile { !it.startsWith("Observação", true) }.joinToString(" ") else ""
         val paymentMethod = money.replace(payment, "").trim().takeIf { it.isNotEmpty() }
-        val paidOnline = Regex("""pedido\s+pago\s+online\.\s*não\s+cobrar\s+do\s+cliente""",
+        val paidOnline = Regex("""pedido\s+pago\s+(?:online|pelo\s+ifood)|não\s+cobrar\s+do\s+cliente""",
             RegexOption.IGNORE_CASE).containsMatchIn(lines.joinToString(" "))
         if (number == null || customer == null || items.isEmpty()) warnings.add("Dados essenciais ausentes; revisar antes de confirmar.")
         if (paidOnline && cents(payment) == null) warnings.add("Pagamento online sem valor identificado.")
