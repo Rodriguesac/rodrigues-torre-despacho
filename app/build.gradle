@@ -4,6 +4,10 @@ plugins {
 }
 android {
     namespace 'br.com.rodrigues.gestor'
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
     compileSdk 35
     defaultConfig {
         applicationId 'br.com.rodrigues.gestor'
