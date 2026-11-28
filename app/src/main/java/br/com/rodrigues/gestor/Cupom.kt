@@ -79,7 +79,8 @@ internal fun gerarPdf(texto: String, destino: File, logo: ByteArray, pix: String
         fun adicionar(s: String, centro: Boolean = false, destaque: Boolean = false, tamanho: Float = 9.5f) {
             if (s.isBlank()) { y += 6; return }
             val fonte = if (destaque) PDType1Font.HELVETICA_BOLD else PDType1Font.HELVETICA
-            val colunas = s.split(Regex("""\s{3,}"""), limit=2)
+            val imprimivel = s.map { c -> if (runCatching { fonte.encode(c.toString()) }.isSuccess) c else ' ' }.joinToString("")
+            val colunas = imprimivel.split(Regex("""\s{3,}"""), limit=2)
             if (colunas.size == 2 && colunas.last().contains("R$")) {
                 val (nome, preco) = colunas
                 val usados = fonte.getStringWidth(nome + "  " + preco) * tamanho / 1000
@@ -93,7 +94,7 @@ internal fun gerarPdf(texto: String, destino: File, logo: ByteArray, pix: String
             fun cabe(t: String) = fonte.getStringWidth(t) * tamanho / 1000 <= largura - 2*margem
             fun gravar(t: String) { linhas.add(Linha(t,y,fonte,tamanho,centro)); y += tamanho + 3 }
             var linha = ""
-            for (palavra in s.trim().split(Regex("""\s+"""))) {
+            for (palavra in imprimivel.trim().split(Regex("""\s+"""))) {
                 val proxima = if (linha.isEmpty()) palavra else "$linha $palavra"
                 if (cabe(proxima)) { linha = proxima; continue }
                 if (linha.isNotEmpty()) gravar(linha)
@@ -106,7 +107,7 @@ internal fun gerarPdf(texto: String, destino: File, logo: ByteArray, pix: String
             if (linha.isNotEmpty()) gravar(linha)
         }
         texto.lines().forEachIndexed { i,s ->
-            adicionar(s, i < 4, i < 2 || s == s.uppercase(br) || s.startsWith("TOTAL "), if (i == 0) 14f else 9.5f)
+            adicionar(s, i < (if (texto.lineSequence().drop(1).firstOrNull()=="PEDIDO VIA WHATSAPP") 2 else 4), i < 2 || s == s.uppercase(br) || s.startsWith("TOTAL "), if (i == 0) 14f else 9.5f)
         }
         y += 8
         val posPix = if (pix != null) {

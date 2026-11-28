@@ -16,6 +16,8 @@ import java.io.File
 class CupomActivity : Activity() {
     private lateinit var tela: LinearLayout
     private lateinit var editor: EditText
+    private var conversa: String? = null
+    private var entrada: EditText? = null
     private var numero = ""
     private var arquivo: File? = null
     private var saldo = 0L
@@ -32,6 +34,7 @@ class CupomActivity : Activity() {
             fitsSystemWindows = true
         }
         setContentView(ScrollView(this).apply { fitsSystemWindows = true; addView(tela) })
+        conversa = state?.getString("conversa")
         val antigo = state?.getString("arquivo")?.let { File(pasta,it) }
         if (antigo?.isFile == true) pronto(antigo)
         else if (state?.containsKey("texto") == true) {
@@ -39,14 +42,18 @@ class CupomActivity : Activity() {
             saldo = state.getLong("saldo")
             revisar(state.getString("texto").orEmpty())
             incluir?.isChecked = state.getBoolean("incluir")
-        } else {
+        } else if (state?.containsKey("entrada") == true) abrirConversa(state.getString("entrada").orEmpty())
+        else {
             inicio()
-            if (intent.action == Intent.ACTION_SEND)
+            if (intent.action == Intent.ACTION_SEND && intent.type == "text/plain") abrirConversa(intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty())
+            else if (intent.action == Intent.ACTION_SEND)
                 intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)?.let(::importar)
         }
     }
     override fun onSaveInstanceState(out: Bundle) {
         super.onSaveInstanceState(out)
+        out.putString("conversa", conversa)
+        entrada?.takeIf { it.parent != null }?.let { out.putString("entrada", it.text.toString().take(40000)) }
         arquivo?.let { out.putString("arquivo",it.name) }
         if (::editor.isInitialized && editor.parent != null) {
             out.putLong("saldo", saldo); out.putBoolean("incluir", incluir?.isChecked == true)
@@ -60,7 +67,9 @@ class CupomActivity : Activity() {
     private fun inicio() {
         arquivo=null; tela.removeAllViews()
         tela.addView(ImageView(this).apply { setImageResource(R.drawable.rodrigues); contentDescription="Rodrigues Açaí e Cia" }, -1, (82*resources.displayMetrics.density).toInt())
-        titulo("Cupons do iFood")
+        conversa=null; entrada=null
+        titulo("Gestor de pedidos")
+        botao("Montar pedido do WhatsApp") { abrirConversa("") }
         botao("Configurar Pix da loja") { configurarPix() }
         botao("Importar PDF do iFood") {
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("application/pdf").addCategory(Intent.CATEGORY_OPENABLE),1)
@@ -68,6 +77,29 @@ class CupomActivity : Activity() {
         pasta.listFiles()?.filter { it.extension=="pdf" }?.sortedByDescending { it.lastModified() }?.forEach {
             botao(it.nameWithoutExtension.replace('-',' ')) { pronto(it) }
         }
+    }
+    private fun abrirConversa(inicial: String) {
+        arquivo=null; tela.removeAllViews(); titulo("Conversa do WhatsApp")
+        val campo=EditText(this).apply {
+            hint="Cole a conversa, incluindo as mensagens da loja e do cliente"
+            minLines=7; gravity=android.view.Gravity.TOP
+            setText(inicial)
+        }
+        entrada=campo; tela.addView(campo)
+        botao("Montar pedido") {
+            val original=campo.text.toString().trim()
+            if(original.isBlank() || original.length>40000) {
+                campo.error="Cole de 1 a 40.000 caracteres por pedido."
+            } else {
+                conversa=original
+                // Mantém o mesmo arquivo para reimportações da mesma conversa.
+                val bytes=java.security.MessageDigest.getInstance("SHA-256").digest(original.toByteArray())
+                numero="WA-"+bytes.take(6).joinToString("") { "%02x".format(it) }
+                saldo=0
+                revisar(br.com.rodrigues.gestor.importacao.Conversa.montar(original))
+            }
+        }
+        botao("Voltar") { inicio() }
     }
     private fun configurarPix() {
         val form = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32,16,32,0) }
@@ -126,7 +158,14 @@ class CupomActivity : Activity() {
         }.start()
     }
     private fun revisar(t: String) {
-        arquivo=null; tela.removeAllViews(); titulo("Conferir pedido $numero")
+        arquivo=null; tela.removeAllViews()
+        titulo(if(conversa!=null) "Conferir pedido do WhatsApp" else "Conferir pedido $numero")
+        conversa?.let { original ->
+            botao("Consultar conversa original") {
+                AlertDialog.Builder(this).setTitle("Conversa original").setMessage(original)
+                    .setPositiveButton("Voltar ao pedido",null).show()
+            }
+        }
         editor=EditText(this).apply { setText(t); textSize=16f; gravity=android.view.Gravity.TOP }
         tela.addView(editor)
         incluir = null
@@ -137,6 +176,7 @@ class CupomActivity : Activity() {
             tela.addView(incluir)
             botao("Configurar Pix da loja") { configurarPix() }
         }
+        if(conversa!=null) botao("Voltar à conversa") { abrirConversa(conversa.orEmpty()) }
         botao("Gerar PDF de 80 mm") {
             val destino=File(pasta,"Pedido-$numero.pdf")
             if (destino.exists()) AlertDialog.Builder(this).setMessage("Já existe um cupom para este pedido.")
